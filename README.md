@@ -15,9 +15,15 @@ Ships with an easy-to use [NiceGUI](https://nicegui.io/) web interface to manage
 # Quickstart
 
 Protected files need your `__Secure-shibbydex_session` browser cookie (while
-logged in: **DevTools** > **Application** > **Cookies** >
-`https://shibbydex.com`). Never share or commit its value.
-![alt text](image.png)
+
+> [!NOTE]
+> To download premium content, you need to supply a `--session-cookie` that is authorized to the corresponding access tier.
+> You can find it in Chromium Browsers by using Developer Tools (F12): **DevTools** > **Application** > **Cookies** >
+`https://shibbydex.com`)
+> Never share or commit its value.
+
+![Chrome Developer Tools](assets/token.png)
+
 ## Docker Compose
 
 ```yaml
@@ -60,9 +66,6 @@ uv run shibbydex-downloader --output ./downloads https://shibbydex.com/file/91a0
 
 Run `uv run shibbydex-downloader --help` for all options (batch input
 files, playlists and series, variants, updates, backups).
-
-> [!NOTE]
-> To download premium content, you need to supply a --session-cookie that is authorized to the corresponding access tier.
 
 # Docker environment variables
 
