@@ -36,11 +36,16 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
+          # Releases (called from release-please.yml with a version) get
+          # latest + semver tags; pushes to main and manual runs get main.
+          flavor: |
+            latest=false
           tags: |
-            type=raw,value=latest
-            type=sha,format=short
+            type=raw,value=main,enable=${{ inputs.version == '' }}
+            type=raw,value=latest,enable=${{ inputs.version != '' }}
             type=semver,pattern={{version}},value=${{ inputs.version }},enable=${{ inputs.version != '' }}
             type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=sha,format=short
 
       - uses: docker/build-push-action@v6
         with:
