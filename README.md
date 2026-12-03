@@ -1,6 +1,6 @@
 # shibbydex-downloader
 
-Downloads [ShibbyDex](https://shibbydex.com/) files, funscripts with embedded metadata and covera art. Works best as a Docker container on a NAS that runs [Jellyfin](https://github.com/jellyfin/jellyfin) and [HAPPY](https://github.com/lumbar-spine-support/jellyfin-haptic-player).
+Downloads [ShibbyDex](https://shibbydex.com/) files, funscripts with embedded metadata and cover art. Works best as a Docker container on a NAS that runs [Jellyfin](https://github.com/jellyfin/jellyfin) and [HAPPY](https://github.com/lumbar-spine-support/jellyfin-haptic-player).
 Ships with an easy-to use [NiceGUI](https://nicegui.io/) web interface to manage downloads and update files.
 
 > [!NOTE]
@@ -13,8 +13,6 @@ Ships with an easy-to use [NiceGUI](https://nicegui.io/) web interface to manage
 ![Social Preview](assets/social.png)
 
 # Quickstart
-
-Protected files need your `__Secure-shibbydex_session` browser cookie (while
 
 > [!NOTE]
 > To download premium content, you need to supply a `--session-cookie` that is authorized to the corresponding access tier.
