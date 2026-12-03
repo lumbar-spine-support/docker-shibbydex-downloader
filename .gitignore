@@ -1,0 +1,20 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Downloaded files
+downloads/
+playlists/
+
+# Local web UI config (session token, queue)
+.webui/
+
+# Session token for local testing
+.env
