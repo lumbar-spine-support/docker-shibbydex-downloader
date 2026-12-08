@@ -1,6 +1,6 @@
 [project]
 name = "shibbydex-downloader"
-version = "0.1.1"
+version = "0.2.0"
 description = "Download ShibbyDex audio, cover art, haptic funscripts and metadata, with a CLI and a NiceGUI web UI"
 readme = "README.md"
 license = "GPL-3.0-or-later"
