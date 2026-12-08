@@ -63,7 +63,7 @@ uv run shibbydex-downloader --output ./downloads https://shibbydex.com/file/91a0
 ```
 
 Run `uv run shibbydex-downloader --help` for all options (batch input
-files, playlists and series, variants, updates, backups).
+files, playlists, series and tags, variants, updates, backups).
 
 # Docker environment variables
 

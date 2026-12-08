@@ -185,6 +185,9 @@ class Store:
         }
         # series id -> {"name", "files": [file id, ...]}: the series playlists
         self.playlists: dict[str, dict] = {}
+        # Files on disk that were removed from the list: hidden, and never
+        # checked or updated again, until Scan or Add brings them back.
+        self.removed: set[str] = set()
 
     def load(self):
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -195,6 +198,7 @@ class Store:
             self.settings.update(data.get("settings", {}))
             self.playlists = data.get("playlists", {})
             self.updates = data.get("updates", {})
+            self.removed = set(data.get("removed", []))
 
         log.info(
             "Downloads: %s, playlists: %s (audio path %s), config: %s, %d queued entr(ies)",
@@ -217,6 +221,7 @@ class Store:
                     "settings": self.settings,
                     "playlists": self.playlists,
                     "updates": self.updates,
+                    "removed": sorted(self.removed),
                     "queue": list(self.entries.values()),
                 },
                 indent=2,
@@ -283,6 +288,7 @@ class Store:
         with self.lock:
             # Re-adding moves the entry to the end of the queue.
             old = self.entries.pop(file_id, None) or {}
+            self.removed.discard(file_id)
             self.entries[file_id] = {
                 "id": file_id,
                 "url": file_url(file_id),
@@ -298,6 +304,44 @@ class Store:
             if self.entries.pop(file_id, None):
                 self._save()
                 log.info("Removed %s from the list", file_id)
+
+    # Remove / restore --------------------------------------------
+
+    def remove_from_list(self, file_ids: list[str], on_disk: set[str]):
+        """
+        Remove files from the list: queue entries and update checks are
+        dropped, and files on disk (on_disk) are hidden. Nothing on disk
+        is touched.
+        """
+        with self.lock:
+            for file_id in file_ids:
+                self.entries.pop(file_id, None)
+                self.updates.pop(file_id, None)
+                if file_id in on_disk:
+                    self.removed.add(file_id)
+            self._save()
+        log.info("Removed %d file(s) from the list (%d on disk, kept there)",
+                 len(file_ids), len(on_disk & set(file_ids)))
+
+    def restore(self, file_ids: list[str] | None = None) -> int:
+        """Show removed files again (all of them by default); returns how many."""
+        with self.lock:
+            restored = self.removed if file_ids is None else self.removed & set(file_ids)
+            count = len(restored)
+            if count:
+                self.removed -= set(restored)
+                self._save()
+        if count:
+            log.info("Restored %d removed file(s)", count)
+        return count
+
+    def is_removed(self, file_id: str) -> bool:
+        with self.lock:
+            return file_id in self.removed
+
+    def removed_ids(self) -> set[str]:
+        with self.lock:
+            return set(self.removed)
 
     def set_error(self, file_id: str, error: str):
         with self.lock:
@@ -365,6 +409,7 @@ class Store:
                 file_id
                 for file_id, entry in self.updates.items()
                 if entry.get("changes")
+                and file_id not in self.removed
                 and (item := library.items.get(file_id))
                 and item.tagged
             ]
@@ -671,8 +716,9 @@ class Fetcher(Job):
     def _run(self, full: bool):
         self.full = full
         file_ids = store.without_meta()
+        removed = store.removed_ids()
         downloaded = sorted(
-            (item for item in library.items.values() if item.tagged),
+            (item for item in library.items.values() if item.tagged and item.id not in removed),
             key=lambda item: item.title.lower(),
         )
         self.total = len(file_ids) + len(downloaded)
@@ -954,6 +1000,12 @@ async def schedule_loop():
 # ----------------------------------------------------------------
 
 
+def scan_summary() -> tuple[int, int]:
+    """(file folders in the downloads folder, how many of them are removed from the list)"""
+    on_disk = set(library.items)
+    return len(on_disk), len(on_disk & store.removed_ids())
+
+
 async def library_loop():
     last_scan = 0.0
 
@@ -961,6 +1013,9 @@ async def library_loop():
         if library.dirty.is_set() or time.monotonic() - last_scan > LIBRARY_INTERVAL:
             try:
                 await run.io_bound(library.scan)
+                if not last_scan:
+                    found, removed = scan_summary()
+                    log.info("Scanned %s: %d file(s), %d of them removed from the list", DOWNLOADS_DIR, found, removed)
             except Exception:
                 log.exception("Library scan failed")
             last_scan = time.monotonic()
@@ -1060,7 +1115,12 @@ def build_rows(prefix: str = "") -> list[dict]:
     locked = busy()
     job = active_job()
 
+    removed = store.removed_ids()
+
     for item in library.items.values():
+        if item.id in removed:
+            continue
+
         if item.tagged:
             info = store.update_info(item.id)
             status = "update" if info["changes"] else "downloaded"
@@ -1242,7 +1302,7 @@ def is_downloaded(file_id: str) -> bool:
 
 
 def parse_urls(text: str) -> tuple[list[str], list[str]]:
-    """Return (file, playlist or series URLs, invalid lines)."""
+    """Return (file, playlist, series or tag URLs, invalid lines)."""
     urls, invalid = [], []
 
     for line in text.splitlines():
@@ -1255,6 +1315,7 @@ def parse_urls(text: str) -> tuple[list[str], list[str]]:
             FILE_URL_PATTERN.search(line)
             or sd.playlist_id_from_url(line)
             or sd.series_id_from_url(line)
+            or sd.tag_slug_from_url(line)
         ):
             urls.append(line)
         else:
@@ -1304,16 +1365,19 @@ def index(request: Request):
 
     with ui.dialog() as add_dialog, ui.card().classes("w-[40rem] max-w-full"):
         ui.label("Add downloads").classes("text-h6")
-        ui.label("One ShibbyDex file, playlist or series URL per line.")
+        ui.label("One ShibbyDex file, playlist, series or tag URL per line.")
         urls_input = ui.textarea(
-            placeholder="https://shibbydex.com/file/…\nhttps://shibbydex.com/playlist/…\nhttps://shibbydex.com/serie/…",
+            placeholder=(
+                "https://shibbydex.com/file/…\nhttps://shibbydex.com/playlist/…\n"
+                "https://shibbydex.com/serie/…\nhttps://shibbydex.com/tag/…"
+            ),
         ).classes("w-full").props("autogrow outlined autofocus")
 
         async def add_urls():
             urls, invalid = parse_urls(urls_input.value or "")
 
             if invalid:
-                ui.notify(f"Not a ShibbyDex file/playlist/series URL: {invalid[0]}", type="negative")
+                ui.notify(f"Not a ShibbyDex file/playlist/series/tag URL: {invalid[0]}", type="negative")
                 return
 
             if not urls:
@@ -1345,10 +1409,12 @@ def index(request: Request):
             add_button.props(remove="loading")
 
             # Download only fetches new files; downloaded ones are Update's job.
-            file_ids = [FILE_URL_PATTERN.search(url).group(1).lower() for url in file_urls]
+            # Adding a downloaded file that was removed from the list shows it again.
+            file_ids = list(dict.fromkeys(FILE_URL_PATTERN.search(url).group(1).lower() for url in file_urls))
             new_ids = [i for i in file_ids if not is_downloaded(i)]
             for file_id in new_ids:
                 store.add(file_id)
+            store.restore(file_ids)
 
             urls_input.value = ""
             add_dialog.close()
@@ -1376,6 +1442,7 @@ def index(request: Request):
                 for file_id in file_ids:
                     if not is_downloaded(file_id):
                         store.add(file_id)
+                store.restore(file_ids)
                 # Ticked variants that are already downloaded show up at once.
                 playlist = store.add_to_playlist(series, file_ids)
                 await run.io_bound(write_playlists, [playlist])
@@ -1506,6 +1573,58 @@ def index(request: Request):
             ui.button("Fetch All", on_click=lambda: start_fetch(True)).props("outline")
             ui.button("Fetch", on_click=lambda: start_fetch(False))
 
+    # The file ids the open remove dialog is about.
+    to_remove: list[str] = []
+
+    with ui.dialog() as remove_dialog, ui.card().classes("w-[32rem] max-w-full"):
+        ui.label("Remove from list").classes("text-h6")
+        remove_text = ui.markdown()
+
+        def ask_remove():
+            to_remove[:] = [row["id"] for row in table.selected]
+            if not to_remove:
+                return
+
+            on_disk = sum(i in library.items for i in to_remove)
+            # The empty line starts the Markdown list.
+            lines = [f"Remove **{len(to_remove)}** file(s) from the list?", ""]
+            if on_disk:
+                lines.append(
+                    f"- {on_disk} downloaded: the files **stay on disk**, but are no "
+                    "longer listed, checked or updated. **Scan** lists them again."
+                )
+            if on_disk < len(to_remove):
+                lines.append(f"- {len(to_remove) - on_disk} not downloaded: removed from the queue.")
+            remove_text.content = "\n".join(lines)
+            remove_dialog.open()
+
+        def confirm_remove():
+            remove_dialog.close()
+            if busy():
+                ui.notify("Another job is running", type="warning")
+                return
+            store.remove_from_list(list(to_remove), {i for i in to_remove if i in library.items})
+            ui.notify(f"Removed {len(to_remove)} file(s) from the list", type="info")
+            table.selected = []
+            table.update()
+
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Cancel", on_click=remove_dialog.close).props("flat")
+            ui.button("Remove", on_click=confirm_remove).props("color=negative")
+
+    async def scan():
+        scan_btn.props("loading")
+        try:
+            await run.io_bound(library.scan)
+        finally:
+            scan_btn.props(remove="loading")
+        restored = store.restore()
+        found, _ = scan_summary()
+        message = f"Scan: {found} file(s) in the downloads folder"
+        if restored:
+            message += f", {restored} listed again. Run Fetch to check them for updates."
+        ui.notify(message, type="info")
+
     with ui.dialog() as settings_dialog, ui.card().classes("w-[36rem] max-w-full"):
         ui.label("Settings").classes("text-h6")
 
@@ -1583,6 +1702,13 @@ def index(request: Request):
     with ui.row().classes("w-full items-center q-pa-md gap-2"):
         set_token_btn = ui.button("Set Token", icon="key", on_click=token_dialog.open).props("outline")
         add_btn = ui.button("Add", icon="add", on_click=add_dialog.open).props("outline")
+        scan_btn = ui.button("Scan", icon="folder_open", on_click=scan).props("outline")
+        with scan_btn:
+            ui.tooltip(
+                "Read the downloads folder again and list every file in it, "
+                "including the ones removed from the list. Runs at startup too, "
+                "but then keeps removed files hidden."
+            )
         fetch_btn = ui.button("Fetch", icon="travel_explore", on_click=fetch_dialog.open).props("outline")
         with fetch_btn:
             ui.tooltip(
@@ -1597,6 +1723,9 @@ def index(request: Request):
         )
         with update_btn:
             ui.tooltip("Update the downloaded files that Fetch found updates for.")
+        remove_btn = ui.button("Remove", icon="playlist_remove", on_click=ask_remove).props("outline color=negative")
+        with remove_btn:
+            ui.tooltip("Remove the selected files from the list. Downloaded files stay on disk.")
         cancel_btn = ui.button(
             "Cancel",
             icon="stop",
@@ -1610,6 +1739,7 @@ def index(request: Request):
         rows=[],
         row_key="id",
         pagination=0,
+        selection="multiple",
     ).classes("w-full q-px-md").props("flat bordered wrap-cells")
     ui.add_css(TABLE_CSS)
     table.add_slot("body-cell-info", INFO_SLOT)
@@ -1628,7 +1758,11 @@ def index(request: Request):
         rows = build_rows(prefix)
 
         if rows != table.rows:
-            table.update_rows(rows)
+            table.update_rows(rows, clear_selection=False)
+            ids = {row["id"] for row in rows}
+            if any(row["id"] not in ids for row in table.selected):
+                table.selected = [row for row in table.selected if row["id"] in ids]
+                table.update()
 
         counts = {status: sum(r["status"] == status for r in rows) for status in ("pending", "error", "update", "downloaded")}
         summary.text = (
@@ -1641,10 +1775,16 @@ def index(request: Request):
             summary.text = f"{label} {fetcher.done}/{fetcher.total}{stage} · " + summary.text
         elif updater.running:
             summary.text = f"Updating {updater.done + updater.failed + 1}/{updater.total} · " + summary.text
+        hidden = scan_summary()[1]
+        if hidden:
+            summary.text += f" · {hidden} removed from list"
 
         # Every button is disabled while a job runs, except Cancel.
         set_token_btn.set_enabled(not running)
         add_btn.set_enabled(not running)
+        scan_btn.set_enabled(not running)
+        remove_btn.set_enabled(not running and bool(table.selected))
+        remove_btn.text = f"Remove ({len(table.selected)})" if table.selected else "Remove"
         fetch_btn.set_enabled(not running and bool(rows))
         download_btn.set_enabled(not running and counts["pending"] > 0)
         update_btn.set_enabled(not running and counts["update"] > 0)

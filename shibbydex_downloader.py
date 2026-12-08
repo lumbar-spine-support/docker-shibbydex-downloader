@@ -2308,6 +2308,49 @@ def fetch_series(
     )
 
 
+# A tag page lists 30 files per page; this caps a broken "next" chain.
+MAX_TAG_PAGES = 500
+
+
+def tag_slug_from_url(url: str) -> str | None:
+    match = re.search(r"/tag/([^/?#]+)", urlparse(url).path)
+    return match.group(1) if match else None
+
+
+def fetch_tag(
+    session: requests.Session,
+    slug: str,
+) -> Series:
+    """
+    Return a tag's name and every file listed under it (one variant each),
+    following the page's "next" links (/tag/<slug>?page=N).
+    """
+    url = f"{BASE_URL}/tag/{slug}"
+    name = slug
+    files: dict[str, str] = {}
+    seen = set()
+
+    while url and url not in seen and len(seen) < MAX_TAG_PAGES:
+        seen.add(url)
+        response = fetch(session, url, timeout=60)
+        response.raise_for_status()
+        soup = BeautifulSoup(response.text, "html.parser")
+
+        if len(seen) == 1 and (h1 := soup.find("h1")):
+            name = h1.get_text(" ", strip=True)
+
+        for link in soup.select("h3.card-title a.card-link"):
+            match = re.search(rf"/file/({UUID_PATTERN})", link.get("href", ""))
+
+            if match:
+                files.setdefault(match.group(1).lower(), link.get_text(" ", strip=True))
+
+        next_link = soup.select_one('ul.pagination a[rel="next"][href]')
+        url = absolute_url(url, next_link["href"]) if next_link else None
+
+    return Series(slug, name, list(files.items()))
+
+
 def fetch_variants(
     session: requests.Session,
     file_id: str,
@@ -2462,13 +2505,14 @@ def resolve_urls(
     all_variants: bool = False,
 ) -> tuple[list[str], list[str], list[tuple[str, list[str]]]]:
     """
-    Replace playlist and series URLs with the file URLs they contain.
+    Replace playlist, series and tag URLs with the file URLs they contain.
 
-    A series expands to the files listed on its page (one variant each).
+    A series or tag expands to the files listed on its page(s) (one
+    variant each); only series get a playlist.
     With all_variants, every file URL is then replaced by the URLs of all
     its variants.
 
-    Returns (file URLs without duplicates, playlist/series URLs that
+    Returns (file URLs without duplicates, playlist/series/tag URLs that
     failed, [(series name, file ids)] for writing the series playlists).
     """
     file_urls = []
@@ -2478,14 +2522,20 @@ def resolve_urls(
     for url in urls:
         playlist_id = playlist_id_from_url(url)
         series_id = series_id_from_url(url)
+        tag_slug = tag_slug_from_url(url)
 
-        if not playlist_id and not series_id:
+        if not playlist_id and not series_id and not tag_slug:
             file_urls.append(url)
             continue
 
         try:
             if playlist_id:
                 file_urls.extend(expand_playlist(session, playlist_id))
+            elif tag_slug:
+                log.info("Expanding tag %s", url)
+                tag = fetch_tag(session, tag_slug)
+                log.info("  %s: %d file(s)", tag.name, len(tag.files))
+                file_urls.extend(f"{BASE_URL}/file/{file_id}" for file_id, _ in tag.files)
             else:
                 log.info("Expanding series %s", url)
                 series = fetch_series(session, series_id)
@@ -2496,7 +2546,7 @@ def resolve_urls(
         except Exception as e:
             failed.append(url)
             log.error("ERROR: %s\n  %s", url, describe_error(e))
-            log.debug("Playlist/series failure details", exc_info=e)
+            log.debug("Playlist/series/tag failure details", exc_info=e)
 
     if all_variants:
         variants = {url: variant_urls(session, url) for url in dict.fromkeys(file_urls)}
@@ -2528,8 +2578,9 @@ existing files:
   audio, a funscript) are skipped and only missing parts are downloaded.
   Use --update to bring downloaded files up to date with the site instead.
 
-playlists and series:
-  A playlist URL (/playlist/<uuid>) expands to the files it lists. A series
+playlists, series and tags:
+  A playlist URL (/playlist/<uuid>) expands to the files it lists, a tag
+  URL (/tag/<name>) to every file on all pages of the tag. A series
   URL (/serie/<uuid>) expands to the files on the series page and also
   writes <series name>.m3u8 into --playlists, listing the downloaded files
   in series order, for players such as VLC. If the player sees the files
@@ -2569,7 +2620,7 @@ def main():
     parser.add_argument(
         "urls",
         nargs="*",
-        help="ShibbyDex file, playlist or series URLs",
+        help="ShibbyDex file, playlist, series or tag URLs",
     )
 
     parser.add_argument(
@@ -2577,8 +2628,8 @@ def main():
         "--input",
         type=Path,
         help=(
-            "Text file containing one ShibbyDex file, playlist or "
-            "series URL per line (# comments and blank lines are ignored)"
+            "Text file containing one ShibbyDex file, playlist, "
+            "series or tag URL per line (# comments and blank lines are ignored)"
         ),
     )
 
