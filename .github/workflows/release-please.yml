@@ -23,11 +23,12 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  # Tags created with GITHUB_TOKEN don't trigger other workflows, so the
-  # versioned image is built from here.
+  # The image of every push to main is built from here (docker.yml has no
+  # push trigger), after release-please has decided whether the push is a
+  # release: then the same image also gets the version tags. Tags created
+  # with GITHUB_TOKEN wouldn't trigger docker.yml on their own anyway.
   docker:
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
     uses: ./.github/workflows/docker.yml
     with:
-      version: ${{ needs.release-please.outputs.version }}
+      version: ${{ needs.release-please.outputs.release_created == 'true' && needs.release-please.outputs.version || '' }}
