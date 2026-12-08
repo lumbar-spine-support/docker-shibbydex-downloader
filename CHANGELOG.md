@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/lumbar-spine-support/docker-shibbydex-downloader/compare/v0.1.1...v0.2.0) (2026-12-08)
+
+
+### Features
+
+* handle tag URLs, remove files from the list and scan ([ca31dc5](https://github.com/lumbar-spine-support/docker-shibbydex-downloader/commit/ca31dc5fca733b416f542909f023a371cc04dba4))
+
 ## [0.1.1](https://github.com/lumbar-spine-support/docker-shibbydex-downloader/compare/v0.1.0...v0.1.1) (2026-12-03)
 
 
